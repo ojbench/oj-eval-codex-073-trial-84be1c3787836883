@@ -18,6 +18,59 @@ module cpu(
     output reg [4:0]  debug_wb_rf_waddr,
     output reg        debug_wb_rf_we
 );
+    function [31:0] load_data;
+        input [31:0] value;
+        input [31:0] address;
+        input [2:0] width;
+        begin
+            case (width)
+                3'b000: begin
+                    case (address[1:0])
+                        2'b00: load_data = {{24{value[7]}}, value[7:0]};
+                        2'b01: load_data = {{24{value[15]}}, value[15:8]};
+                        2'b10: load_data = {{24{value[23]}}, value[23:16]};
+                        default: load_data = {{24{value[31]}}, value[31:24]};
+                    endcase
+                end
+                3'b001: begin
+                    case (address[1])
+                        1'b0: load_data = {{16{value[15]}}, value[15:0]};
+                        default: load_data = {{16{value[31]}}, value[31:16]};
+                    endcase
+                end
+                3'b010: load_data = value;
+                3'b100: begin
+                    case (address[1:0])
+                        2'b00: load_data = {24'b0, value[7:0]};
+                        2'b01: load_data = {24'b0, value[15:8]};
+                        2'b10: load_data = {24'b0, value[23:16]};
+                        default: load_data = {24'b0, value[31:24]};
+                    endcase
+                end
+                3'b101: begin
+                    case (address[1])
+                        1'b0: load_data = {16'b0, value[15:0]};
+                        default: load_data = {16'b0, value[31:16]};
+                    endcase
+                end
+                default: load_data = 32'b0;
+            endcase
+        end
+    endfunction
+
+    function [3:0] store_mask;
+        input [31:0] address;
+        input [2:0] width;
+        begin
+            case (width)
+                3'b000: store_mask = 4'b0001 << address[1:0];
+                3'b001: store_mask = address[1] ? 4'b1100 : 4'b0011;
+                3'b010: store_mask = 4'b1111;
+                default: store_mask = 4'b0000;
+            endcase
+        end
+    endfunction
+
     reg [31:0] regs [0:31];
     reg [31:0] instr;
     reg [31:0] next_pc;
@@ -125,17 +178,10 @@ module cpu(
                         3'b111: if (src1 >= src2) next_pc = pc + imm;
                     endcase
                 end
-                7'b0000011: begin // loads
+            7'b0000011: begin // loads
                     imm = {{20{imem_rdata[31]}}, imem_rdata[31:20]};
                     dmem_addr = regs[imem_rdata[19:15]] + imm;
-                    case (funct3)
-                        3'b000: alu_res = {{24{dmem_rdata[7]}}, dmem_rdata[7:0]};
-                        3'b001: alu_res = {{16{dmem_rdata[15]}}, dmem_rdata[15:0]};
-                        3'b010: alu_res = dmem_rdata;
-                        3'b100: alu_res = {24'b0, dmem_rdata[7:0]};
-                        3'b101: alu_res = {16'b0, dmem_rdata[15:0]};
-                        default: alu_res = 32'b0;
-                    endcase
+                    alu_res = load_data(dmem_rdata, dmem_addr, funct3);
                     if (imem_rdata[11:7] != 0) begin
                         regs[imem_rdata[11:7]] <= alu_res;
                         debug_wb_rf_we <= 1'b1;
@@ -147,13 +193,8 @@ module cpu(
                     imm = {{20{imem_rdata[31]}}, imem_rdata[31:25], imem_rdata[11:7]};
                     dmem_addr = regs[imem_rdata[19:15]] + imm;
                     dmem_wdata = src2;
-                    case (funct3)
-                        3'b000: dmem_we = 4'b0001;
-                        3'b001: dmem_we = 4'b0011;
-                        3'b010: dmem_we = 4'b1111;
-                        default: dmem_we = 4'b0000;
-                    endcase
-                    if (dmem_addr == 32'h30000) begin
+                    dmem_we = store_mask(dmem_addr, funct3);
+                    if (dmem_addr == 32'h30000 || dmem_addr == 32'h30004) begin
                         io_buffer_we = 1'b1;
                         io_buffer_data = src2[7:0];
                     end
